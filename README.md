@@ -1,4 +1,4 @@
- # IoTGuard — Industrial Predictive Maintenance System                                         
+ # IoTGuard — Industrial Predictive Maintenance System                                          
           
 **IoTGuard** is an end-to-end, full-stack predictive maintenance platform that monitors **50 industrial machines**, ingests time-series **vibration (mm/s RMS)**, **temperature (°C)**, and **pressure (PSI)** telemetry, and predicts machine failure within the next **24 hours** using an LSTM neural network with Monte Carlo Dropout uncertainty and auditable feature attributions (**ExpectedGradients-IG** and genuine **SHAP GradientExplainer**).
 
