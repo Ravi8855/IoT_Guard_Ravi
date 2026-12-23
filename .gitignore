@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Python virtual environments & caches
+venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+**/.env
+**/.env.local
+!**/.env.example
+
+# Build outputs
+dist/
+build/
+**/dist/
+**/build/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ML artifacts & generated data (allow required deployment artifacts)
+*.h5
+*.keras
+*.pkl
+*.joblib
+!ml-service/models/lstm_model.keras
+!ml-service/models/scaler.pkl
+!ml-service/models/imputer.pkl
+!ml-service/models/threshold.json
+!ml-service/data/processed/scaler.pkl
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

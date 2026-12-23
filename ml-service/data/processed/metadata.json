@@ -1,0 +1,31 @@
+{
+  "source_csv": "data\\raw\\iot_sensors_stream.csv",
+  "feature_cols": [
+    "vibration",
+    "temperature",
+    "pressure"
+  ],
+  "resample_freq": "1h",
+  "seq_len_hours": 24,
+  "horizon_hours": 24,
+  "train_ratio": 0.8,
+  "knn_neighbors": 5,
+  "train_end_time": "2024-01-24 23:00:00",
+  "test_start_time": "2024-01-25 00:00:00",
+  "X_train_shape": [
+    23844,
+    24,
+    3
+  ],
+  "X_test_shape": [
+    4435,
+    24,
+    3
+  ],
+  "y_train_positive": 4256,
+  "y_train_negative": 19588,
+  "y_train_excluded_in_failure": 2606,
+  "y_test_positive": 760,
+  "y_test_negative": 3675,
+  "y_test_excluded_in_failure": 415
+}

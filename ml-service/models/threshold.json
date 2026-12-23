@@ -1,0 +1,8 @@
+{
+  "threshold": 0.78,
+  "f1": 0.7818181818181819,
+  "precision": 0.9287257019438445,
+  "recall": 0.6750392464678179,
+  "selection_metric": "f1",
+  "tuned_on": "validation_split_only"
+}

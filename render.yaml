@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: iotguard-ml-service
+    runtime: docker
+    rootDir: ml-service
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    plan: standard # TensorFlow + SHAP need >512MB RAM
+    envVars:
+      - key: APP_NAME
+        value: IoTGuard ML Service
+      - key: ENV
+        value: production
+      - key: ALLOWED_ORIGINS
+        sync: false # Set to https://<your-vercel-app>.vercel.app,https://<your-backend-url>
+      - key: MONGO_URI
+        sync: false # MongoDB Atlas connection string
+
+  - type: web
+    name: iotguard-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    plan: starter
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_URL
+        sync: false # Set to https://<your-vercel-app>.vercel.app
+      - key: MONGO_URI
+        sync: false # MongoDB Atlas connection string
+      - key: REDIS_URL
+        sync: false # Upstash Redis rediss:// URL (optional)
+      - key: ML_SERVICE_URL
+        sync: false # Set to https://<your-ml-service-url>
+      - key: SENSOR_TTL_SECONDS
+        value: "157680000"
+      - key: PREDICTION_TTL_SECONDS
+        value: "7776000"
+      - key: ALERT_TTL_SECONDS
+        value: "7776000"

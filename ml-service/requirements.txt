@@ -1,0 +1,18 @@
+# API framework
+fastapi==0.115.12
+uvicorn[standard]==0.34.0
+python-dotenv==1.1.0
+
+# Machine Learning & Data Science
+# Note: Python 3.11 compatible; TensorFlow 2.20+ also supports Python 3.13
+tensorflow>=2.16.1,<2.22.0
+keras>=3.0.0,<4.0.0
+pandas>=2.2.0,<3.0.0
+numpy>=1.26.4,<2.3.0
+scikit-learn>=1.5.0,<1.8.0
+shap>=0.46.0,<0.50.0
+matplotlib>=3.9.0,<4.0.0
+joblib>=1.4.2,<2.0.0
+
+# Database
+pymongo>=4.10.0,<5.0.0
