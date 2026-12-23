@@ -181,7 +181,7 @@ def generate_realistic_dataset(seed: int = RANDOM_SEED) -> pd.DataFrame:
         # Device-specific operating baselines
         vib_base = rng.normal(2.0, 0.18)    # mm/s RMS
         temp_base = rng.normal(65.0, 2.2)   # °C
-        pres_base = rng.normal(100.0, 2.0)  # bar
+        pres_base = rng.normal(100.0, 2.0)  # PSI
         phase = rng.uniform(0.0, 2.0 * np.pi)
 
         # Subtle diurnal load cycle

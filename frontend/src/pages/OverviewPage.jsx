@@ -22,7 +22,7 @@ import {
 import { DeviceHeatmap } from '../components/DeviceHeatmap.jsx';
 import { MetricStrip } from '../components/KpiCard.jsx';
 import { ChartTooltip, EmptyState, ErrorBanner, SkeletonBlock } from '../components/Skeleton.jsx';
-import { RiskBadge } from '../components/StatusBadges.jsx';
+import { AlertCategoryBadge, RiskBadge } from '../components/StatusBadges.jsx';
 import { useDashboard } from '../hooks/useDashboard.js';
 import { useDevices } from '../hooks/useDevices.js';
 import { useRealtime } from '../hooks/useRealtime.jsx';
@@ -32,7 +32,7 @@ import { RISK_COLORS, SENSOR_COLORS, formatPercent, formatTimestamp } from '../u
 const SENSOR_META = [
   { key: 'vibration', label: 'Vibration', unit: 'mm/s', color: SENSOR_COLORS.vibration, axis: 'left' },
   { key: 'temperature', label: 'Temperature', unit: '°C', color: SENSOR_COLORS.temperature, axis: 'right' },
-  { key: 'pressure', label: 'Pressure', unit: 'bar', color: SENSOR_COLORS.pressure, axis: 'right' },
+  { key: 'pressure', label: 'Pressure', unit: 'PSI', color: SENSOR_COLORS.pressure, axis: 'right' },
 ];
 
 export function OverviewPage() {
@@ -200,7 +200,7 @@ export function OverviewPage() {
               badge: shareOf(highCount),
               icon: AlertOctagon,
               accent: 'red',
-              sub: `${stats?.alerts?.active_high ?? 0} active alerts · ${stats?.devices?.by_status?.fail ?? 0} faults`,
+              sub: `${stats?.alerts?.forecast_high ?? stats?.alerts?.active_high ?? 0} forecast alerts · ${stats?.devices?.by_status?.fail ?? 0} physical faults`,
             },
           ]}
         />
@@ -362,13 +362,15 @@ export function OverviewPage() {
                     tick={{ fill: SENSOR_COLORS.vibration, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
                     axisLine={false}
                     tickLine={false}
+                    label={{ value: 'mm/s', angle: -90, position: 'insideLeft', offset: 18, fill: SENSOR_COLORS.vibration, fontSize: 9 }}
                   />
                   <YAxis
                     yAxisId="right"
                     orientation="right"
-                    tick={{ fill: '#64748b', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
+                    tick={{ fill: '#475569', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
                     axisLine={false}
                     tickLine={false}
+                    label={{ value: '°C / PSI', angle: 90, position: 'insideRight', offset: 10, fill: '#64748b', fontSize: 9 }}
                   />
                   <Tooltip content={<ChartTooltip />} />
                   {visibleSensors.vibration && (
@@ -402,7 +404,7 @@ export function OverviewPage() {
                       yAxisId="right"
                       type="monotone"
                       dataKey="pressure"
-                      name="Pressure (bar)"
+                      name="Pressure (PSI)"
                       stroke={SENSOR_COLORS.pressure}
                       fill="url(#presGradLight)"
                       strokeWidth={2.2}
@@ -472,6 +474,7 @@ export function OverviewPage() {
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   <th className="px-5 py-2.5">Machine</th>
+                  <th className="px-5 py-2.5">Type</th>
                   <th className="px-5 py-2.5">Severity</th>
                   <th className="px-5 py-2.5">Probability</th>
                   <th className="px-5 py-2.5">Detail</th>
@@ -490,10 +493,13 @@ export function OverviewPage() {
                       </Link>
                     </td>
                     <td className="px-5 py-3">
+                      <AlertCategoryBadge alert={alert} />
+                    </td>
+                    <td className="px-5 py-3">
                       <RiskBadge level={alert.severity} compact />
                     </td>
                     <td className="px-5 py-3 font-mono-num font-semibold text-slate-900">
-                      {formatPercent(alert.failure_probability)}
+                      {alert.failure_probability != null ? formatPercent(alert.failure_probability) : '—'}
                     </td>
                     <td className="px-5 py-3 text-slate-600 max-w-md truncate">{alert.message}</td>
                     <td className="px-5 py-3 text-right font-mono-num text-slate-500 whitespace-nowrap">

@@ -21,19 +21,22 @@ import {
   fetchPrediction,
   fetchSensorHistory,
 } from '../services/api.js';
-import { SENSOR_COLORS, formatNumber, formatTimestamp } from '../utils/formatters.js';
+import { SENSOR_COLORS, formatNumber, formatTimestamp, getDataFreshness } from '../utils/formatters.js';
 
 export function DeviceDetailPage() {
   const { deviceId } = useParams();
-  const { socket, reconnectCount } = useRealtime();
+  const { socket, reconnectCount, setLatestDataTimestamp } = useRealtime();
 
   const [device, setDevice] = useState(null);
   const [history, setHistory] = useState([]);
   const [prediction, setPrediction] = useState(null);
+  const [forecastSuppressed, setForecastSuppressed] = useState(false);
+  const [suppressionMessage, setSuppressionMessage] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   const [explaining, setExplaining] = useState(false);
+  const [explainMethod, setExplainMethod] = useState('expected_ig');
   const [explainError, setExplainError] = useState(null);
 
   const loadData = useCallback(async () => {
@@ -46,18 +49,29 @@ export function DeviceDetailPage() {
         fetchPrediction(deviceId, { explain: false }).catch(() => null),
       ]);
       setDevice(devRes);
+      if (devRes?.latest_reading?.timestamp || devRes?.last_seen) {
+        setLatestDataTimestamp(devRes.latest_reading?.timestamp || devRes.last_seen);
+      }
       const chronological = [...(histRes.readings || [])].reverse().map((r) => ({
         ...r,
         label: formatTimestamp(r.timestamp, { short: true }),
       }));
       setHistory(chronological);
-      if (predRes?.prediction) setPrediction(predRes.prediction);
+      if (predRes?.forecast_suppressed || devRes?.status === 'fail') {
+        setForecastSuppressed(true);
+        setSuppressionMessage(predRes?.message || null);
+        setPrediction(null);
+      } else {
+        setForecastSuppressed(false);
+        setSuppressionMessage(null);
+        if (predRes?.prediction) setPrediction(predRes.prediction);
+      }
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [deviceId]);
+  }, [deviceId, setLatestDataTimestamp]);
 
   useEffect(() => {
     loadData();
@@ -110,11 +124,12 @@ export function DeviceDetailPage() {
     };
   }, [socket, deviceId]);
 
-  const handleExplain = async () => {
+  const handleExplain = async (methodOverride = null) => {
+    const chosenMethod = typeof methodOverride === 'string' ? methodOverride : explainMethod;
     setExplaining(true);
     setExplainError(null);
     try {
-      const res = await fetchPrediction(deviceId, { explain: true });
+      const res = await fetchPrediction(deviceId, { explain: true, explainMethod: chosenMethod });
       if (res?.prediction) setPrediction(res.prediction);
     } catch (err) {
       setExplainError(extractErrorMessage(err));
@@ -148,14 +163,17 @@ export function DeviceDetailPage() {
   }
 
   const latest = device?.latest_reading;
-  const riskLevel = prediction?.risk_level || device?.latest_prediction?.risk_level;
-  const prob = prediction?.failure_probability ?? device?.latest_prediction?.failure_probability;
+  const isFault = device?.status === 'fail' || forecastSuppressed;
+  const riskLevel = isFault ? null : (prediction?.risk_level || device?.latest_prediction?.risk_level);
+  const prob = isFault ? null : (prediction?.failure_probability ?? device?.latest_prediction?.failure_probability);
   const threshold = prediction?.threshold ?? device?.latest_prediction?.threshold ?? 0.78;
+  const lastTs = latest?.timestamp || device?.last_seen;
+  const freshness = getDataFreshness(lastTs);
 
   const charts = [
     { key: 'vibration', title: 'Vibration', unit: 'mm/s RMS', color: SENSOR_COLORS.vibration },
     { key: 'temperature', title: 'Temperature', unit: '°C', color: SENSOR_COLORS.temperature },
-    { key: 'pressure', title: 'Pressure', unit: 'bar', color: SENSOR_COLORS.pressure },
+    { key: 'pressure', title: 'Pressure', unit: 'PSI', color: SENSOR_COLORS.pressure },
   ];
 
   return (
@@ -170,32 +188,45 @@ export function DeviceDetailPage() {
               {device?.device_id}
             </h2>
             <MachineStatusBadge status={device?.status} />
-            <RiskBadge level={riskLevel} />
+            <RiskBadge level={riskLevel} suppressed={isFault} />
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Physical status reflects current sensor state; risk badge reflects 24-hour LSTM failure forecast.
+            {isFault
+              ? 'Machine reports an active physical fault. New-failure forecast is suppressed until asset returns to non-failing state.'
+              : 'Physical status reflects current sensor state; risk badge reflects 24-hour LSTM failure forecast.'}
           </p>
         </div>
 
         <div className="text-right text-xs">
-          <div className="text-slate-400">Last reading</div>
+          <div className="text-slate-400">Last sensor reading</div>
           <div className="font-mono-num font-medium text-slate-700">
-            {formatTimestamp(latest?.timestamp || device?.last_seen)}
+            {formatTimestamp(lastTs)}
           </div>
+          {freshness.isStale && (
+            <div className="mt-0.5 text-[10px] font-medium text-amber-700">{freshness.label}</div>
+          )}
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <section className="panel p-5 lg:col-span-4 flex flex-col justify-between">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">Failure probability</h3>
-            <p className="mt-0.5 text-xs text-slate-500">Next 24 hours with MC Dropout band</p>
+            <h3 className="text-sm font-semibold text-slate-900">
+              {isFault ? 'Machine fault status' : 'Failure probability'}
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {isFault
+                ? 'Active physical fault detected'
+                : 'Next 24 hours with estimated MC Dropout uncertainty range'}
+            </p>
             <div className="mt-4">
               <ProbabilityGauge
                 probability={prob}
                 riskLevel={riskLevel}
                 threshold={threshold}
                 uncertainty={prediction?.uncertainty}
+                suppressed={isFault}
+                suppressionReason={suppressionMessage}
               />
             </div>
           </div>
@@ -205,8 +236,8 @@ export function DeviceDetailPage() {
               <div className="text-[10px] font-semibold uppercase" style={{ color: SENSOR_COLORS.vibration }}>
                 Vib
               </div>
-              <div className="mt-0.5 font-mono-num text-sm font-bold text-slate-900">
-                {formatNumber(latest?.vibration, 2)}
+              <div className={`mt-0.5 font-mono-num text-sm font-bold ${latest?.vibration == null ? 'text-slate-400 text-xs' : 'text-slate-900'}`}>
+                {latest?.vibration == null ? 'N/A' : formatNumber(latest.vibration, 2)}
               </div>
               <div className="text-[10px] text-slate-500">mm/s</div>
             </div>
@@ -214,8 +245,8 @@ export function DeviceDetailPage() {
               <div className="text-[10px] font-semibold uppercase" style={{ color: SENSOR_COLORS.temperature }}>
                 Temp
               </div>
-              <div className="mt-0.5 font-mono-num text-sm font-bold text-slate-900">
-                {formatNumber(latest?.temperature, 1)}
+              <div className={`mt-0.5 font-mono-num text-sm font-bold ${latest?.temperature == null ? 'text-slate-400 text-xs' : 'text-slate-900'}`}>
+                {latest?.temperature == null ? 'N/A' : formatNumber(latest.temperature, 1)}
               </div>
               <div className="text-[10px] text-slate-500">°C</div>
             </div>
@@ -223,10 +254,10 @@ export function DeviceDetailPage() {
               <div className="text-[10px] font-semibold uppercase" style={{ color: SENSOR_COLORS.pressure }}>
                 Pres
               </div>
-              <div className="mt-0.5 font-mono-num text-sm font-bold text-slate-900">
-                {formatNumber(latest?.pressure, 1)}
+              <div className={`mt-0.5 font-mono-num text-sm font-bold ${latest?.pressure == null ? 'text-slate-400 text-xs' : 'text-slate-900'}`}>
+                {latest?.pressure == null ? 'N/A' : formatNumber(latest.pressure, 1)}
               </div>
-              <div className="text-[10px] text-slate-500">bar</div>
+              <div className="text-[10px] text-slate-500">PSI</div>
             </div>
           </div>
         </section>
@@ -239,23 +270,35 @@ export function DeviceDetailPage() {
                 Aggregated sensor contributions over the 24-hour input sequence (on demand)
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleExplain}
-              disabled={explaining}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:opacity-55 cursor-pointer"
-            >
-              {explaining ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Computing…
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {prediction?.explanation ? 'Recompute SHAP' : 'Explain with SHAP'}
-                </>
-              )}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={explainMethod}
+                onChange={(e) => setExplainMethod(e.target.value)}
+                disabled={explaining || isFault}
+                aria-label="Attribution explanation method"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none disabled:opacity-55"
+              >
+                <option value="expected_ig">ExpectedGradients-IG (deterministic)</option>
+                <option value="gradient_explainer">SHAP GradientExplainer (MC)</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => handleExplain()}
+                disabled={explaining || isFault}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:opacity-55 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {explaining ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Computing…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {prediction?.explanation ? 'Recompute' : 'Explain with SHAP'}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {explainError && (
@@ -264,7 +307,12 @@ export function DeviceDetailPage() {
             </div>
           )}
 
-          {prediction?.explanation ? (
+          {isFault ? (
+            <EmptyState
+              title="Forecast explanation paused"
+              description="SHAP explains new-failure forecasts. Because this machine is already in active FAULT, investigate the live sensor trends below directly."
+            />
+          ) : prediction?.explanation ? (
             <ShapChart explanation={prediction.explanation} />
           ) : (
             <EmptyState

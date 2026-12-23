@@ -39,18 +39,25 @@ export async function fetchSensorHistory(deviceId, { page = 1, limit = 120, from
   return data;
 }
 
-export async function fetchPrediction(deviceId, { explain = false, force = false } = {}) {
+export async function fetchPrediction(deviceId, { explain = false, explainMethod = 'expected_ig', force = false } = {}) {
   const params = { horizon: '24h' };
-  if (explain) params.explain = 'true';
+  if (explain) {
+    params.explain = 'true';
+    params.explain_method = explainMethod;
+  }
   if (force) params.force = 'true';
   const { data } = await http.get(`/predict/${encodeURIComponent(deviceId)}`, { params });
   return data;
 }
 
-export async function fetchAlerts({ page = 1, limit = 200, severity, device_id, acknowledged } = {}) {
+export async function fetchAlerts({ page = 1, limit = 200, severity, device_id, acknowledged, category, range, hours, mode } = {}) {
   const params = { page, limit };
   if (severity) params.severity = severity;
   if (device_id) params.device_id = device_id;
+  if (category) params.category = category;
+  if (range) params.range = range;
+  if (hours) params.hours = hours;
+  if (mode) params.mode = mode;
   if (acknowledged !== undefined && acknowledged !== '') params.acknowledged = acknowledged;
   const { data } = await http.get('/alerts', { params });
   return data;

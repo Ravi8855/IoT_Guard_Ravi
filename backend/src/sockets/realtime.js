@@ -7,8 +7,10 @@ let realtimeNsp = null;
 
 // In-memory dedupe & ordering guards
 const lastSensorTsByDevice = new Map();
+const lastPredictionSigByDevice = new Map();
 const lastPredictionTsByDevice = new Map();
 const lastDeviceStateByDevice = new Map();
+const lastDeviceRiskByDevice = new Map();
 const emittedAlertIds = new Set();
 
 let dashboardDebounceTimer = null;
@@ -82,9 +84,15 @@ export function emitPredictionUpdate(prediction) {
   const windowEndMs = new Date(prediction.window_end).getTime();
   if (!Number.isFinite(windowEndMs)) return false;
 
-  const prev = lastPredictionTsByDevice.get(prediction.device_id) || 0;
-  if (windowEndMs < prev) return false; // reject stale predictions
+  const prevTs = lastPredictionTsByDevice.get(prediction.device_id) || 0;
+  if (windowEndMs < prevTs) return false; // reject stale predictions
+
+  const sig = `${windowEndMs}:${prediction.failure_probability}:${prediction.risk_level}:${Boolean(prediction.alert)}`;
+  if (lastPredictionSigByDevice.get(prediction.device_id) === sig) {
+    return false; // suppress identical duplicate prediction emits
+  }
   lastPredictionTsByDevice.set(prediction.device_id, windowEndMs);
+  lastPredictionSigByDevice.set(prediction.device_id, sig);
 
   const payload = {
     device_id: prediction.device_id,
@@ -102,9 +110,14 @@ export function emitPredictionUpdate(prediction) {
   return true;
 }
 
-export function emitDeviceStatus({ device_id, status, risk_level = null, last_seen = null }) {
+export function emitDeviceStatus({ device_id, status, risk_level = undefined, last_seen = null }) {
   if (!realtimeNsp || !device_id) return false;
-  const signature = `${status || ''}:${risk_level || ''}`;
+  const effectiveRisk =
+    risk_level !== undefined ? risk_level : lastDeviceRiskByDevice.get(device_id) ?? null;
+  if (risk_level !== undefined) {
+    lastDeviceRiskByDevice.set(device_id, risk_level);
+  }
+  const signature = `${status || ''}:${effectiveRisk || ''}`;
   if (lastDeviceStateByDevice.get(device_id) === signature) {
     return false; // suppress unchanged duplicate status emits
   }
@@ -113,7 +126,7 @@ export function emitDeviceStatus({ device_id, status, risk_level = null, last_se
   const payload = {
     device_id,
     status,
-    risk_level,
+    risk_level: effectiveRisk,
     last_seen: last_seen ? new Date(last_seen).toISOString() : new Date().toISOString(),
   };
 
@@ -123,7 +136,7 @@ export function emitDeviceStatus({ device_id, status, risk_level = null, last_se
 
 export function emitNewAlert(alertDoc) {
   if (!realtimeNsp || !alertDoc) return false;
-  const id = String(alertDoc._id || `${alertDoc.device_id}:${alertDoc.timestamp}`);
+  const id = String(alertDoc._id || `${alertDoc.device_id}:${alertDoc.timestamp}:${alertDoc.type || 'failure_risk_24h'}`);
   if (emittedAlertIds.has(id)) return false; // suppress duplicate alert emits
 
   if (emittedAlertIds.size >= MAX_ALERT_DEDUPE_CACHE) {
@@ -137,6 +150,7 @@ export function emitNewAlert(alertDoc) {
     timestamp: alertDoc.timestamp,
     severity: alertDoc.severity,
     type: alertDoc.type,
+    alert_category: alertDoc.alert_category || (alertDoc.type === 'active_fault' ? 'physical_fault' : 'forecast'),
     failure_probability: alertDoc.failure_probability,
     threshold: alertDoc.threshold,
     message: alertDoc.message,
@@ -170,7 +184,9 @@ export function scheduleDashboardUpdate(fetcherFn, delayMs = 1500) {
 
 export function resetRealtimeDedupeState() {
   lastSensorTsByDevice.clear();
+  lastPredictionSigByDevice.clear();
   lastPredictionTsByDevice.clear();
   lastDeviceStateByDevice.clear();
+  lastDeviceRiskByDevice.clear();
   emittedAlertIds.clear();
 }

@@ -12,12 +12,15 @@ export async function getPrediction(req, res, next) {
 
     const includeExplanation =
       req.query.explain === 'true' || req.query.include_explanation === 'true';
+    const rawMethod = String(req.query.explain_method || req.query.method || 'expected_ig').toLowerCase();
+    const explainMethod = rawMethod === 'gradient_explainer' ? 'gradient_explainer' : 'expected_ig';
     const force = req.query.force === 'true';
     const anchorTime = req.query.at || null;
 
     const result = await predictForDevice(deviceId, {
       horizon,
       includeExplanation,
+      explainMethod,
       anchorTime,
       force,
     });
@@ -30,9 +33,24 @@ export async function getPrediction(req, res, next) {
       });
     }
 
+    if (result.forecast_suppressed) {
+      return res.status(200).json({
+        cached: false,
+        cache_source: result.cache_source,
+        forecast_suppressed: true,
+        suppression_reason: result.suppression_reason,
+        device_status: result.device_status,
+        message: result.message,
+        prediction: null,
+      });
+    }
+
     return res.status(200).json({
       cached: result.cached,
       cache_source: result.cache_source,
+      ...(result.stale ? { stale: true } : {}),
+      ...(result.ml_unavailable ? { ml_unavailable: true } : {}),
+      ...(result.warning ? { warning: result.warning } : {}),
       prediction: result.prediction,
     });
   } catch (err) {

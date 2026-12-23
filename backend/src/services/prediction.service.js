@@ -25,10 +25,13 @@ const pendingDeviceQueue = new Set();
 let batchTimer = null;
 let flushInProgress = false;
 
+// In-flight single-device request deduplication to prevent duplicate concurrent ML calls
+const inFlightPredictions = new Map();
+
 /**
  * Persist a Prediction (idempotently), update Device.latest_prediction,
- * create a deduplicated high-severity Alert if needed, invalidate affected caches,
- * and emit real-time Socket.IO events strictly after DB writes succeed.
+ * create a deduplicated high-severity forecast Alert if device is not already in FAULT,
+ * invalidate affected caches, and emit real-time Socket.IO events after DB writes succeed.
  */
 async function savePredictionAndAlert(mlPred, windowMeta, explanation = null) {
   const windowEnd = windowMeta.window_end;
@@ -64,7 +67,7 @@ async function savePredictionAndAlert(mlPred, windowMeta, explanation = null) {
     },
     {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
       setDefaultsOnInsert: true,
     }
   );
@@ -89,12 +92,13 @@ async function savePredictionAndAlert(mlPred, windowMeta, explanation = null) {
         },
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean();
 
   let createdAlert = null;
   let isNewAlert = false;
-  if (mlPred.alert === true) {
+  // Never emit new-failure forecast alerts for machines already in active physical fault
+  if (mlPred.alert === true && updatedDevice?.status !== 'fail') {
     const pct = (mlPred.failure_probability * 100).toFixed(1);
     const thrPct = (mlPred.threshold * 100).toFixed(1);
 
@@ -110,6 +114,7 @@ async function savePredictionAndAlert(mlPred, windowMeta, explanation = null) {
           device_id: mlPred.device_id,
           timestamp: windowEnd,
           type: 'failure_risk_24h',
+          alert_category: 'forecast',
           severity: 'high',
           failure_probability: mlPred.failure_probability,
           threshold: mlPred.threshold,
@@ -129,11 +134,16 @@ async function savePredictionAndAlert(mlPred, windowMeta, explanation = null) {
 
   const predObj = prediction.toObject();
 
-  // Populate / refresh Redis caches (1-hour TTL keyed by device + horizon + window)
+  // Populate / refresh Redis caches (1-hour TTL keyed by device + horizon + window + explain method)
   const predKey = cacheKeys.prediction(mlPred.device_id, '24h', windowKey);
   await cacheSet(predKey, predObj, cacheTTLs.prediction);
   if (explanation !== null) {
-    const shapKey = cacheKeys.shap(mlPred.device_id, '24h', windowKey);
+    const shapKey = cacheKeys.shap(
+      mlPred.device_id,
+      '24h',
+      windowKey,
+      explanation.explanation_method || 'expected_ig'
+    );
     await cacheSet(shapKey, explanation, cacheTTLs.shap);
   }
   await Promise.all([
@@ -159,21 +169,35 @@ async function savePredictionAndAlert(mlPred, windowMeta, explanation = null) {
   return { prediction: predObj, alert: createdAlert, isNewAlert };
 }
 
-/**
- * Predict 24h failure risk for a single device using Redis cache (1h TTL) -> MongoDB -> FastAPI.
- */
-export async function predictForDevice(
+async function _resolvePrediction(
   deviceId,
-  { horizon = '24h', includeExplanation = false, anchorTime = null, force = false } = {}
+  { horizon = '24h', includeExplanation = false, explainMethod = 'expected_ig', anchorTime = null, force = false } = {}
 ) {
+  // Check physical machine status: suppress unsupported new-failure forecast when already in FAULT
+  const device = await Device.findOne({ device_id: deviceId }, { status: 1, last_seen: 1, _id: 0 }).lean();
+  if (device?.status === 'fail') {
+    return {
+      insufficient: false,
+      forecast_suppressed: true,
+      suppression_reason: 'active_fault',
+      device_status: 'fail',
+      cached: false,
+      cache_source: 'suppressed_active_fault',
+      message:
+        'Machine is currently in active FAULT. New-failure 24h forecast is suppressed because the LSTM model predicts onset of new failure from non-failing states.',
+      prediction: null,
+    };
+  }
+
   const windowMeta = await buildHourlyWindow24h(deviceId, anchorTime);
   if (!windowMeta.sufficient) {
     return { insufficient: true, reason: windowMeta.reason };
   }
 
+  const safeMethod = explainMethod === 'gradient_explainer' ? 'gradient_explainer' : 'expected_ig';
   const windowKey = windowMeta.window_end.toISOString();
   const predKey = cacheKeys.prediction(deviceId, horizon, windowKey);
-  const shapKey = cacheKeys.shap(deviceId, horizon, windowKey);
+  const shapKey = cacheKeys.shap(deviceId, horizon, windowKey, safeMethod);
 
   // 1. Check Redis cache first (unless force=true)
   if (!force) {
@@ -201,10 +225,23 @@ export async function predictForDevice(
     horizon,
   }).lean();
 
-  if (existing && !force && (!includeExplanation || existing.explanation)) {
+  const existingMethodMatches =
+    existing?.explanation &&
+    (existing.explanation.explanation_method || 'expected_ig') === safeMethod;
+
+  if (existing && !force && (!includeExplanation || existingMethodMatches)) {
     await cacheSet(predKey, existing, cacheTTLs.prediction);
     if (existing.explanation) {
-      await cacheSet(shapKey, existing.explanation, cacheTTLs.shap);
+      await cacheSet(
+        cacheKeys.shap(
+          deviceId,
+          horizon,
+          windowKey,
+          existing.explanation.explanation_method || 'expected_ig'
+        ),
+        existing.explanation,
+        cacheTTLs.shap
+      );
     }
     return {
       insufficient: false,
@@ -214,20 +251,50 @@ export async function predictForDevice(
     };
   }
 
-  // 3. Call FastAPI ML service
+  // 3. Call FastAPI ML service (gracefully degrade to stale stored prediction if ML is unreachable)
   let mlRes;
   let explanation = null;
-  if (includeExplanation) {
-    mlRes = await explainSingle(deviceId, windowMeta.readings);
-    explanation = {
-      explainer: mlRes.explainer,
-      base_value: mlRes.base_value,
-      contributions: mlRes.contributions,
-      main_risk_increasing_sensor: mlRes.main_risk_increasing_sensor,
-      hourly_shap: mlRes.hourly_shap,
-    };
-  } else {
-    mlRes = await predictSingle(deviceId, windowMeta.readings);
+  try {
+    if (includeExplanation) {
+      mlRes = await explainSingle(deviceId, windowMeta.readings, safeMethod);
+      explanation = {
+        explainer: mlRes.explainer,
+        explanation_method: mlRes.explanation_method || safeMethod,
+        base_value: mlRes.base_value,
+        contributions: mlRes.contributions,
+        main_risk_increasing_sensor: mlRes.main_risk_increasing_sensor,
+        hourly_shap: mlRes.hourly_shap,
+        ...(mlRes.reconstruction_residual !== undefined
+          ? { reconstruction_residual: mlRes.reconstruction_residual }
+          : {}),
+        ...(mlRes.reconstructed_probability !== undefined
+          ? { reconstructed_probability: mlRes.reconstructed_probability }
+          : {}),
+        ...(mlRes.nsamples !== undefined ? { nsamples: mlRes.nsamples } : {}),
+      };
+    } else {
+      mlRes = await predictSingle(deviceId, windowMeta.readings);
+    }
+  } catch (err) {
+    if (!force && (err.statusCode === 503 || err.statusCode === 502)) {
+      const latestStored =
+        existing ||
+        (await Prediction.findOne({ device_id: deviceId, horizon })
+          .sort({ window_end: -1 })
+          .lean());
+      if (latestStored) {
+        return {
+          insufficient: false,
+          cached: true,
+          stale: true,
+          ml_unavailable: true,
+          cache_source: 'mongodb_fallback',
+          warning: `ML service unavailable (${err.message}); returning most recent stored forecast.`,
+          prediction: latestStored,
+        };
+      }
+    }
+    throw err;
   }
 
   const { prediction, alert, isNewAlert } = await savePredictionAndAlert(mlRes, windowMeta, explanation);
@@ -241,15 +308,51 @@ export async function predictForDevice(
 }
 
 /**
+ * Predict 24h failure risk for a single device with in-flight request deduplication.
+ */
+export async function predictForDevice(deviceId, options = {}) {
+  const {
+    horizon = '24h',
+    includeExplanation = false,
+    explainMethod = 'expected_ig',
+    anchorTime = null,
+    force = false,
+  } = options;
+  const dedupeKey = `${deviceId}:${horizon}:${includeExplanation}:${explainMethod}:${anchorTime || 'latest'}:${force}`;
+
+  if (inFlightPredictions.has(dedupeKey)) {
+    return inFlightPredictions.get(dedupeKey);
+  }
+
+  const promise = _resolvePrediction(deviceId, options).finally(() => {
+    inFlightPredictions.delete(dedupeKey);
+  });
+  inFlightPredictions.set(dedupeKey, promise);
+  return promise;
+}
+
+/**
  * Run batch predictions for multiple devices using FastAPI /predict/batch,
- * skipping devices without 24h history or already predicted for their latest hour.
+ * skipping devices without 24h history, currently in FAULT, or already predicted for their latest hour.
  */
 export async function runBatchPredictions(deviceIds, { chunkSize = 50, force = false } = {}) {
   const readyWindows = [];
   let skippedInsufficient = 0;
   let skippedDuplicate = 0;
+  let skippedActiveFault = 0;
+
+  const deviceDocs = await Device.find(
+    { device_id: { $in: deviceIds } },
+    { device_id: 1, status: 1, _id: 0 }
+  ).lean();
+  const statusMap = new Map(deviceDocs.map((d) => [d.device_id, d.status]));
 
   for (const deviceId of deviceIds) {
+    if (statusMap.get(deviceId) === 'fail') {
+      skippedActiveFault += 1;
+      continue;
+    }
+
     const windowMeta = await buildHourlyWindow24h(deviceId);
     if (!windowMeta.sufficient) {
       skippedInsufficient += 1;
@@ -297,12 +400,12 @@ export async function runBatchPredictions(deviceIds, { chunkSize = 50, force = f
     alerts_triggered: alertsTriggered,
     skipped_insufficient: skippedInsufficient,
     skipped_duplicate: skippedDuplicate,
+    skipped_active_fault: skippedActiveFault,
   };
 }
 
 /**
  * Queue devices for debounced, coalesced asynchronous batch prediction.
- * Prevents calling FastAPI once per incoming sensor reading during high-throughput bursts.
  */
 export function enqueueBatchPrediction(deviceIds) {
   for (const id of deviceIds) {
@@ -319,14 +422,13 @@ export function enqueueBatchPrediction(deviceIds) {
     flushInProgress = true;
     try {
       const summary = await runBatchPredictions(batch);
-      if (summary.predicted > 0 || summary.alerts_triggered > 0) {
+      if (summary.predicted > 0 || summary.alerts_triggered > 0 || summary.skipped_active_fault > 0) {
         console.log('Coalesced async batch prediction complete:', summary);
       }
     } catch (err) {
-      console.error('Coalesced async batch prediction error:', err.message);
+      console.error('Coalesced async batch prediction error (backend continues serving):', err.message);
     } finally {
       flushInProgress = false;
-      // Flush anything queued while the previous batch was running
       if (pendingDeviceQueue.size > 0) {
         enqueueBatchPrediction([]);
       }

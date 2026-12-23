@@ -9,8 +9,8 @@ export const cacheKeys = {
   prediction: (deviceId, horizon, windowKey) =>
     `iotguard:pred:${deviceId}:${horizon}:${windowKey}`,
   predictionPattern: (deviceId) => `iotguard:pred:${deviceId}:*`,
-  shap: (deviceId, horizon, windowKey) =>
-    `iotguard:shap:${deviceId}:${horizon}:${windowKey}`,
+  shap: (deviceId, horizon, windowKey, method = 'expected_ig') =>
+    `iotguard:shap:${deviceId}:${horizon}:${windowKey}:${method}`,
   shapPattern: (deviceId) => `iotguard:shap:${deviceId}:*`,
 };
 

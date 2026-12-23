@@ -1,4 +1,4 @@
-"""Preprocessing and LSTM inference utilities for IoTGuard."""
+"""Preprocessing and vectorized LSTM inference utilities for IoTGuard."""
 
 from __future__ import annotations
 
@@ -11,7 +11,12 @@ import tensorflow as tf
 from sklearn.impute import KNNImputer
 from sklearn.preprocessing import StandardScaler
 
-from app.core.config import FEATURE_NAMES, MC_DROPOUT_SAMPLES, NUM_FEATURES, SEQ_LEN
+from app.core.config import (
+    MC_DROPOUT_SAMPLES,
+    MC_MAX_BATCH_ELEMENTS,
+    NUM_FEATURES,
+    SEQ_LEN,
+)
 from app.schemas.prediction import (
     PredictRequest,
     PredictResponse,
@@ -19,6 +24,40 @@ from app.schemas.prediction import (
 )
 
 logger = logging.getLogger("iotguard.inference")
+
+# Cache compiled tf.function callables per Keras model identity so repeated
+# inference calls avoid retracing overhead while staying isolated across tests.
+_DET_FN_CACHE: dict[int, tuple[tf.keras.Model, object]] = {}
+_MC_FN_CACHE: dict[int, tuple[tf.keras.Model, object]] = {}
+
+
+def _get_deterministic_fn(model: tf.keras.Model):
+    mid = id(model)
+    cached = _DET_FN_CACHE.get(mid)
+    if cached is not None and cached[0] is model:
+        return cached[1]
+
+    @tf.function(reduce_retracing=True)
+    def _run(x: tf.Tensor) -> tf.Tensor:
+        return model(x, training=False)
+
+    _DET_FN_CACHE[mid] = (model, _run)
+    return _run
+
+
+def _get_mc_fn(model: tf.keras.Model):
+    mid = id(model)
+    cached = _MC_FN_CACHE.get(mid)
+    if cached is not None and cached[0] is model:
+        return cached[1]
+
+    @tf.function(reduce_retracing=True)
+    def _run(x: tf.Tensor) -> tf.Tensor:
+        # Keras Dropout generates independent masks per batch element when training=True.
+        return model(x, training=True)
+
+    _MC_FN_CACHE[mid] = (model, _run)
+    return _run
 
 
 def _forward_fill_2d(arr: np.ndarray) -> np.ndarray:
@@ -81,13 +120,36 @@ def mc_dropout_predict(
     model: tf.keras.Model,
     X_batch: np.ndarray,
     n_samples: int = MC_DROPOUT_SAMPLES,
+    max_chunk_elements: int = MC_MAX_BATCH_ELEMENTS,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Run stochastic forward passes with training=True to estimate uncertainty."""
-    tensor_in = tf.convert_to_tensor(X_batch, dtype=tf.float32)
-    samples = np.empty((n_samples, X_batch.shape[0]), dtype=np.float32)
-    for i in range(n_samples):
-        samples[i] = model(tensor_in, training=True).numpy().reshape(-1)
+    """Vectorized MC Dropout using batched TensorFlow forward passes.
 
+    Tiles each input window `n_samples` times along the batch axis so all stochastic
+    passes execute inside a compiled `@tf.function` graph call while keeping independent
+    dropout masks per element. Large batches are chunked by `max_chunk_elements` to
+    bound peak memory usage.
+    """
+    arr = np.asarray(X_batch, dtype=np.float32)
+    batch_size = arr.shape[0]
+    if batch_size == 0:
+        empty = np.empty((0,), dtype=np.float32)
+        return empty, empty, empty, empty
+
+    mc_fn = _get_mc_fn(model)
+
+    # Expand to shape (n_samples * batch_size, seq_len, num_features)
+    # Using tile keeps sample axis contiguous: reshaped as (n_samples, batch_size)
+    tiled = np.tile(arr, (n_samples, 1, 1))
+    total = tiled.shape[0]
+
+    preds_flat = np.empty((total,), dtype=np.float32)
+    chunk_size = max(1, int(max_chunk_elements))
+    for start in range(0, total, chunk_size):
+        end = min(start + chunk_size, total)
+        chunk_tensor = tf.convert_to_tensor(tiled[start:end], dtype=tf.float32)
+        preds_flat[start:end] = mc_fn(chunk_tensor).numpy().reshape(-1)
+
+    samples = preds_flat.reshape(n_samples, batch_size)
     mean = samples.mean(axis=0)
     std = samples.std(axis=0)
     lower = np.percentile(samples, 2.5, axis=0)
@@ -110,13 +172,7 @@ def predict_batch(
     threshold: float,
     n_mc_samples: int = MC_DROPOUT_SAMPLES,
 ) -> tuple[list[PredictResponse], np.ndarray, float]:
-    """Preprocess and run deterministic + MC Dropout inference for a batch of requests.
-
-    Returns:
-        responses: list of PredictResponse objects
-        X_batch: scaled float32 array of shape (N, 24, 3) (reusable by SHAP)
-        total_ms: total elapsed latency in milliseconds
-    """
+    """Preprocess and run deterministic + vectorized MC Dropout inference for a batch."""
     t0 = time.perf_counter()
 
     windows: list[np.ndarray] = []
@@ -128,11 +184,11 @@ def predict_batch(
 
     X_batch = np.stack(windows, axis=0).astype(np.float32)
 
-    # Direct deterministic prediction (training=False, matches model.predict)
-    tensor_in = tf.convert_to_tensor(X_batch, dtype=tf.float32)
-    probs = model(tensor_in, training=False).numpy().reshape(-1)
+    # Compiled deterministic forward pass (training=False, exact parity with model.predict)
+    det_fn = _get_deterministic_fn(model)
+    probs = det_fn(tf.convert_to_tensor(X_batch, dtype=tf.float32)).numpy().reshape(-1)
 
-    # MC Dropout uncertainty estimation
+    # Vectorized batched MC Dropout uncertainty estimation
     mc_mean, mc_std, ci_low, ci_high = mc_dropout_predict(model, X_batch, n_samples=n_mc_samples)
 
     total_ms = (time.perf_counter() - t0) * 1000.0

@@ -14,6 +14,7 @@ from sklearn.impute import KNNImputer
 from sklearn.preprocessing import StandardScaler
 
 from app.core.config import (
+    EXPLAIN_IG_STEPS,
     IMPUTER_PATH,
     METRICS_PATH,
     MODEL_PATH,
@@ -128,6 +129,8 @@ class ModelStore:
                 model=self.model,
                 background=background,
                 nsamples=SHAP_NSAMPLES,
+                ig_steps=EXPLAIN_IG_STEPS,
+                method="expected_ig",
             )
         else:
             logger.warning("Training arrays not found; SHAP explainability will be unavailable.")

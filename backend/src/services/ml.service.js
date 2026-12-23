@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { env } from '../config/env.js';
 
-const mlClient = axios.create({
+export const mlClient = axios.create({
   baseURL: env.ML_SERVICE_URL,
   timeout: env.ML_TIMEOUT_MS,
   headers: { 'Content-Type': 'application/json' },
@@ -62,9 +62,10 @@ export async function predictBatch(devices) {
   }
 }
 
-export async function explainSingle(deviceId, readings) {
+export async function explainSingle(deviceId, readings, method = 'expected_ig') {
+  const safeMethod = method === 'gradient_explainer' ? 'gradient_explainer' : 'expected_ig';
   try {
-    const { data } = await mlClient.post('/explain', {
+    const { data } = await mlClient.post(`/explain?method=${safeMethod}`, {
       device_id: deviceId,
       readings,
     });

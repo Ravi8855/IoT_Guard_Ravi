@@ -1,6 +1,29 @@
+import { AlertOctagon } from 'lucide-react';
 import { RISK_COLORS, formatPercent } from '../utils/formatters.js';
 
-export function ProbabilityGauge({ probability, riskLevel, threshold = 0.78, uncertainty }) {
+export function ProbabilityGauge({
+  probability,
+  riskLevel,
+  threshold = 0.78,
+  uncertainty,
+  suppressed = false,
+  suppressionReason = null,
+}) {
+  if (suppressed) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-7 text-center">
+        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+          <AlertOctagon className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <p className="mt-3 text-sm font-semibold text-rose-800">Active physical fault</p>
+        <p className="mt-1.5 text-xs leading-relaxed text-rose-700/90">
+          {suppressionReason ||
+            'This machine is already in FAULT state. New-failure 24h forecasting is suppressed because the LSTM model predicts onset of new failure from non-failing states.'}
+        </p>
+      </div>
+    );
+  }
+
   const clamped = Math.max(0, Math.min(1, Number(probability ?? 0)));
   const color = RISK_COLORS[riskLevel] || RISK_COLORS.unknown;
 
@@ -18,6 +41,8 @@ export function ProbabilityGauge({ probability, riskLevel, threshold = 0.78, unc
 
   const lower = uncertainty?.lower_95 ?? null;
   const upper = uncertainty?.upper_95 ?? null;
+  const passes = uncertainty?.n_samples ?? 30;
+  const sdPct = uncertainty?.std != null ? (Number(uncertainty.std) * 100).toFixed(1) : null;
 
   return (
     <div className="flex flex-col items-center">
@@ -97,8 +122,8 @@ export function ProbabilityGauge({ probability, riskLevel, threshold = 0.78, unc
 
         {lower !== null && upper !== null && (
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <div className="flex items-center justify-between text-[11px] text-slate-600">
-              <span>95% confidence band</span>
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
+              <span>Estimated uncertainty range</span>
               <span className="font-mono-num font-semibold text-indigo-700">
                 {formatPercent(lower, 1)} – {formatPercent(upper, 1)}
               </span>
@@ -116,9 +141,9 @@ export function ProbabilityGauge({ probability, riskLevel, threshold = 0.78, unc
                 style={{ left: `calc(${clamped * 100}% - 1.5px)` }}
               />
             </div>
-            <div className="mt-1.5 flex items-center justify-between font-mono-num text-[10px] text-slate-500">
-              <span>std {uncertainty?.std != null ? Number(uncertainty.std).toFixed(4) : '—'}</span>
-              <span>mc_n={uncertainty?.n_samples ?? 30}</span>
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
+              <span>{sdPct !== null ? `Spread (SD): ±${sdPct}%` : 'Spread: —'}</span>
+              <span>{passes} stochastic passes (2.5th–97.5th pct)</span>
             </div>
           </div>
         )}

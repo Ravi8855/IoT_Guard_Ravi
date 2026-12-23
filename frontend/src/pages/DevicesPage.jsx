@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, LayoutGrid, List, Search } from 'lucide-reac
 import { EmptyState, ErrorBanner, SkeletonBlock } from '../components/Skeleton.jsx';
 import { MachineStatusBadge, RiskBadge } from '../components/StatusBadges.jsx';
 import { useDevices } from '../hooks/useDevices.js';
-import { SENSOR_COLORS, formatNumber, formatPercent, formatTimestamp, getRiskStyle } from '../utils/formatters.js';
+import { SENSOR_COLORS, formatNumber, formatPercent, formatSensorValue, formatTimestamp, getDataFreshness, getRiskStyle } from '../utils/formatters.js';
 
 const PAGE_SIZE = 12;
 const RISK_TABS = [
@@ -155,7 +155,10 @@ export function DevicesPage() {
           {visible.map((device) => {
             const pred = device.latest_prediction;
             const reading = device.latest_reading;
+            const isFault = device.status === 'fail';
             const rStyle = getRiskStyle(pred?.risk_level);
+            const lastTs = reading?.timestamp || device.last_seen;
+            const freshness = getDataFreshness(lastTs);
             return (
               <Link
                 key={device.device_id}
@@ -166,20 +169,20 @@ export function DevicesPage() {
                   <span className="font-mono text-sm font-bold text-slate-900 group-hover:text-indigo-600">
                     {device.device_id}
                   </span>
-                  <RiskBadge level={pred?.risk_level} compact />
+                  <RiskBadge level={pred?.risk_level} compact suppressed={isFault} />
                 </div>
 
                 <div className="mt-2.5 flex items-center justify-between">
                   <MachineStatusBadge status={device.status} />
-                  <span className="font-mono-num text-lg font-bold text-slate-900">
-                    {formatPercent(pred?.failure_probability)}
+                  <span className={`font-mono-num text-lg font-bold ${isFault ? 'text-rose-700 text-xs' : 'text-slate-900'}`}>
+                    {isFault ? 'Suppressed' : formatPercent(pred?.failure_probability)}
                   </span>
                 </div>
 
                 <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                   <div
-                    className={`h-full rounded-full ${rStyle.bar}`}
-                    style={{ width: `${Math.min((pred?.failure_probability ?? 0) * 100, 100)}%` }}
+                    className={`h-full rounded-full ${isFault ? 'bg-rose-600' : rStyle.bar}`}
+                    style={{ width: isFault ? '100%' : `${Math.min((pred?.failure_probability ?? 0) * 100, 100)}%` }}
                   />
                 </div>
 
@@ -188,26 +191,35 @@ export function DevicesPage() {
                     <div className="text-[10px] font-semibold uppercase" style={{ color: SENSOR_COLORS.vibration }}>
                       Vib
                     </div>
-                    <div className="mt-0.5 font-mono-num text-xs font-semibold text-slate-800">
-                      {formatNumber(reading?.vibration, 2)}
+                    <div className={`mt-0.5 font-mono-num text-xs font-semibold ${reading?.vibration == null ? 'text-slate-400 text-[10px]' : 'text-slate-800'}`}>
+                      {reading?.vibration == null ? 'N/A' : formatNumber(reading.vibration, 2)}
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] font-semibold uppercase" style={{ color: SENSOR_COLORS.temperature }}>
                       Temp
                     </div>
-                    <div className="mt-0.5 font-mono-num text-xs font-semibold text-slate-800">
-                      {formatNumber(reading?.temperature, 1)}°
+                    <div className={`mt-0.5 font-mono-num text-xs font-semibold ${reading?.temperature == null ? 'text-slate-400 text-[10px]' : 'text-slate-800'}`}>
+                      {reading?.temperature == null ? 'N/A' : `${formatNumber(reading.temperature, 1)}°`}
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] font-semibold uppercase" style={{ color: SENSOR_COLORS.pressure }}>
-                      Pres
+                      PSI
                     </div>
-                    <div className="mt-0.5 font-mono-num text-xs font-semibold text-slate-800">
-                      {formatNumber(reading?.pressure, 1)}
+                    <div className={`mt-0.5 font-mono-num text-xs font-semibold ${reading?.pressure == null ? 'text-slate-400 text-[10px]' : 'text-slate-800'}`}>
+                      {reading?.pressure == null ? 'N/A' : formatNumber(reading.pressure, 1)}
                     </div>
                   </div>
+                </div>
+
+                <div className="mt-2.5 flex items-center justify-between text-[10px] text-slate-400">
+                  <span className="truncate font-mono-num">{formatTimestamp(lastTs, { short: true })}</span>
+                  {freshness.isStale && (
+                    <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-700 border border-amber-200">
+                      {freshness.shortLabel}
+                    </span>
+                  )}
                 </div>
               </Link>
             );
@@ -225,12 +237,14 @@ export function DevicesPage() {
                   <th className="px-4 py-2.5 text-right">24h Prob</th>
                   <th className="px-4 py-2.5 text-right" style={{ color: SENSOR_COLORS.vibration }}>Vibration</th>
                   <th className="px-4 py-2.5 text-right" style={{ color: SENSOR_COLORS.temperature }}>Temp</th>
-                  <th className="px-4 py-2.5 text-right" style={{ color: SENSOR_COLORS.pressure }}>Pressure</th>
+                  <th className="px-4 py-2.5 text-right" style={{ color: SENSOR_COLORS.pressure }}>Pressure (PSI)</th>
                   <th className="px-4 py-2.5 text-right">Last reading</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {visible.map((d) => (
+                {visible.map((d) => {
+                  const isFault = d.status === 'fail';
+                  return (
                   <tr key={d.device_id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
                       <Link
@@ -244,25 +258,26 @@ export function DevicesPage() {
                       <MachineStatusBadge status={d.status} />
                     </td>
                     <td className="px-4 py-3">
-                      <RiskBadge level={d.latest_prediction?.risk_level} compact />
+                      <RiskBadge level={d.latest_prediction?.risk_level} compact suppressed={isFault} />
                     </td>
                     <td className="px-4 py-3 text-right font-mono-num font-semibold text-slate-900">
-                      {formatPercent(d.latest_prediction?.failure_probability)}
+                      {isFault ? 'Suppressed' : formatPercent(d.latest_prediction?.failure_probability)}
                     </td>
                     <td className="px-4 py-3 text-right font-mono-num font-medium text-slate-700">
-                      {formatNumber(d.latest_reading?.vibration, 2)}
+                      {formatSensorValue(d.latest_reading?.vibration, 'mm/s', 2)}
                     </td>
                     <td className="px-4 py-3 text-right font-mono-num font-medium text-slate-700">
-                      {formatNumber(d.latest_reading?.temperature, 1)}°C
+                      {formatSensorValue(d.latest_reading?.temperature, '°C', 1)}
                     </td>
                     <td className="px-4 py-3 text-right font-mono-num font-medium text-slate-700">
-                      {formatNumber(d.latest_reading?.pressure, 1)}
+                      {formatSensorValue(d.latest_reading?.pressure, 'PSI', 1)}
                     </td>
                     <td className="px-4 py-3 text-right font-mono-num text-slate-500 whitespace-nowrap">
                       {formatTimestamp(d.latest_reading?.timestamp || d.last_seen, { short: true })}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

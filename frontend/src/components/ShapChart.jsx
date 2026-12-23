@@ -29,9 +29,18 @@ export function ShapChart({ explanation }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-4 text-slate-600">
-          <span>
-            Method <span className="font-mono font-medium text-slate-900">{explanation.explainer}</span>
+        <div className="flex flex-wrap items-center gap-3 text-slate-600">
+          <span className="inline-flex items-center gap-1.5">
+            <span>Method</span>
+            <span
+              className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium ${
+                explanation.explanation_method === 'gradient_explainer'
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-700'
+              }`}
+            >
+              {explanation.explainer}
+            </span>
           </span>
           <span>
             Baseline{' '}
@@ -39,6 +48,18 @@ export function ShapChart({ explanation }) {
               {Number(explanation.base_value).toFixed(4)}
             </span>
           </span>
+          {explanation.reconstruction_residual !== undefined && explanation.reconstruction_residual !== null && (
+            <span
+              className="text-slate-500"
+              title="Additivity check: predicted probability minus (baseline + sum of SHAP values)"
+            >
+              Additivity residual{' '}
+              <span className="font-mono-num font-medium text-slate-800">
+                {explanation.reconstruction_residual >= 0 ? '+' : ''}
+                {Number(explanation.reconstruction_residual).toFixed(4)}
+              </span>
+            </span>
+          )}
         </div>
         {mainSensor ? (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-medium text-red-700">

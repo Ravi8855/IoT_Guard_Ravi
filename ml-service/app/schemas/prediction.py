@@ -30,7 +30,7 @@ class SensorReading(BaseModel):
     pressure: float | None = Field(
         default=None,
         gt=0,
-        description="Hourly mean pressure in bar (nullable; imputed if missing).",
+        description="Hourly mean pressure in PSI (nullable; imputed if missing).",
     )
 
 
@@ -145,8 +145,24 @@ class ExplainResponse(BaseModel):
     alert: bool
     threshold: float
     uncertainty: UncertaintyInterval
-    explainer: str = Field(..., description="SHAP explainer used (e.g., GradientExplainer).")
+    explainer: str = Field(..., description="Attribution explainer used (e.g., ExpectedGradients-IG or SHAP GradientExplainer).")
+    explanation_method: Literal["expected_ig", "gradient_explainer"] = Field(
+        default="expected_ig",
+        description="Canonical method identifier distinguishing Expected Integrated Gradients from SHAP GradientExplainer.",
+    )
     base_value: float = Field(..., description="Expected model output over representative training background.")
+    reconstructed_probability: float | None = Field(
+        default=None,
+        description="Baseline plus sum of raw SHAP attributions across all sensors and timesteps.",
+    )
+    reconstruction_residual: float | None = Field(
+        default=None,
+        description="Additivity check residual: predicted probability minus (base_value + sum(SHAP)).",
+    )
+    nsamples: int | None = Field(
+        default=None,
+        description="Integration steps or Monte Carlo samples used for the explanation.",
+    )
     contributions: list[SensorShapContribution]
     main_risk_increasing_sensor: str | None = Field(
         default=None,

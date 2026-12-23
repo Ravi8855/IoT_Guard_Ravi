@@ -10,10 +10,10 @@ import {
 } from '@tanstack/react-table';
 import { ArrowUpDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { EmptyState, ErrorBanner, SkeletonBlock } from '../components/Skeleton.jsx';
-import { RiskBadge } from '../components/StatusBadges.jsx';
+import { AlertCategoryBadge, RiskBadge } from '../components/StatusBadges.jsx';
 import { useRealtime } from '../hooks/useRealtime.jsx';
 import { extractErrorMessage, fetchAlerts } from '../services/api.js';
-import { formatPercent, formatTimestamp } from '../utils/formatters.js';
+import { formatPercent, formatTimestamp, getAlertCategory } from '../utils/formatters.js';
 
 const SEVERITY_TABS = [
   { id: 'all', label: 'All' },
@@ -22,12 +22,21 @@ const SEVERITY_TABS = [
   { id: 'low', label: 'Low' },
 ];
 
+const CATEGORY_TABS = [
+  { id: 'all', label: 'All types' },
+  { id: 'forecast', label: 'Forecast' },
+  { id: 'physical_fault', label: 'Physical fault' },
+];
+
 export function AlertsPage() {
   const [alerts, setAlerts] = useState([]);
+  const [windowInfo, setWindowInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [globalFilter, setGlobalFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [rangeFilter, setRangeFilter] = useState('all');
   const [sorting, setSorting] = useState([{ id: 'timestamp', desc: true }]);
   const { socket, reconnectCount } = useRealtime();
 
@@ -35,14 +44,17 @@ export function AlertsPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchAlerts({ page: 1, limit: 200 });
+      const params = { page: 1, limit: 200 };
+      if (rangeFilter === '24h') params.range = '24h';
+      const res = await fetchAlerts(params);
       setAlerts(res.alerts || []);
+      setWindowInfo(res.window || null);
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [rangeFilter]);
 
   useEffect(() => {
     load();
@@ -60,10 +72,15 @@ export function AlertsPage() {
     return () => socket.off('alert:new', onAlertNew);
   }, [socket]);
 
-  const filteredData = useMemo(() => {
-    if (severityFilter === 'all') return alerts;
-    return alerts.filter((a) => a.severity === severityFilter);
-  }, [alerts, severityFilter]);
+  const filteredData = useMemo(
+    () =>
+      alerts.filter((a) => {
+        if (severityFilter !== 'all' && a.severity !== severityFilter) return false;
+        if (categoryFilter !== 'all' && getAlertCategory(a) !== categoryFilter) return false;
+        return true;
+      }),
+    [alerts, severityFilter, categoryFilter]
+  );
 
   const columns = useMemo(
     () => [
@@ -80,6 +97,12 @@ export function AlertsPage() {
         ),
       },
       {
+        id: 'category',
+        accessorFn: (row) => getAlertCategory(row),
+        header: 'Type',
+        cell: ({ row }) => <AlertCategoryBadge alert={row.original} />,
+      },
+      {
         accessorKey: 'severity',
         header: 'Severity',
         cell: ({ getValue }) => <RiskBadge level={getValue()} compact />,
@@ -89,7 +112,7 @@ export function AlertsPage() {
         header: 'Failure risk',
         cell: ({ getValue }) => (
           <span className="font-mono-num font-semibold text-slate-900">
-            {formatPercent(getValue())}
+            {getValue() != null ? formatPercent(getValue()) : '—'}
           </span>
         ),
       },
@@ -97,7 +120,9 @@ export function AlertsPage() {
         accessorKey: 'threshold',
         header: 'Threshold',
         cell: ({ getValue }) => (
-          <span className="font-mono-num text-slate-500">{formatPercent(getValue(), 0)}</span>
+          <span className="font-mono-num text-slate-500">
+            {getValue() != null ? formatPercent(getValue(), 0) : '—'}
+          </span>
         ),
       },
       {
@@ -135,22 +160,51 @@ export function AlertsPage() {
     <div className="space-y-5">
       {error && <ErrorBanner message={error} onRetry={load} />}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="inline-flex w-fit rounded-lg border border-slate-200 bg-white p-0.5 text-xs shadow-sm">
-          {SEVERITY_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setSeverityFilter(tab.id)}
-              className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
-                severityFilter === tab.id
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex w-fit rounded-lg border border-slate-200 bg-white p-0.5 text-xs shadow-sm">
+            {SEVERITY_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSeverityFilter(tab.id)}
+                className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
+                  severityFilter === tab.id
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex w-fit rounded-lg border border-slate-200 bg-white p-0.5 text-xs shadow-sm">
+            {CATEGORY_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCategoryFilter(tab.id)}
+                className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
+                  categoryFilter === tab.id
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={rangeFilter}
+            onChange={(e) => setRangeFilter(e.target.value)}
+            aria-label="Filter alerts by time range"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="all">Range: All time</option>
+            <option value="24h">Range: Last 24h</option>
+          </select>
         </div>
 
         <div className="flex items-center gap-3">
@@ -165,11 +219,23 @@ export function AlertsPage() {
               className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder-slate-400 shadow-sm focus:border-indigo-500 focus:outline-none"
             />
           </div>
-          <span className="font-mono-num text-xs font-medium text-slate-500">
+          <span className="font-mono-num text-xs font-medium text-slate-500 whitespace-nowrap">
             {table.getFilteredRowModel().rows.length} rows
           </span>
         </div>
       </div>
+
+      {windowInfo && (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
+          Showing last 24h window{' '}
+          <span className="font-mono-num font-medium text-slate-800">
+            {formatTimestamp(windowInfo.window_start, { short: true })} – {formatTimestamp(windowInfo.window_end, { short: true })} UTC
+          </span>
+          {windowInfo.window_mode === 'historical_anchor' && (
+            <span className="ml-2 text-amber-700">(anchored to latest historical telemetry)</span>
+          )}
+        </div>
+      )}
 
       <div className="panel overflow-hidden">
         {loading ? (
@@ -178,7 +244,7 @@ export function AlertsPage() {
           </div>
         ) : table.getRowModel().rows.length === 0 ? (
           <div className="p-5">
-            <EmptyState title="No matching alerts" description="Adjust your search or severity filter." />
+            <EmptyState title="No matching alerts" description="Adjust your search, category, time range, or severity filter." />
           </div>
         ) : (
           <>

@@ -74,7 +74,7 @@ def generate_charts(df: pd.DataFrame, plots_dir: Path) -> list[Path]:
     sensor_meta = [
         ("vibration", "Vibration (mm/s RMS)", "#2563eb"),
         ("temperature", "Temperature (°C)", "#ea580c"),
-        ("pressure", "Pressure (bar)", "#0d9488"),
+        ("pressure", "Pressure (PSI)", "#0d9488"),
     ]
 
     # Identify contiguous degraded / fail spans once for shading

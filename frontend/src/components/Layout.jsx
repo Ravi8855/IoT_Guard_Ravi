@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
+  AlertTriangle,
   BarChart2,
   Bell,
   ChevronRight,
@@ -13,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useRealtime } from '../hooks/useRealtime.jsx';
 import { fetchHealth } from '../services/api.js';
-import { formatTimeOnly } from '../utils/formatters.js';
+import { formatTimestamp, getDataFreshness } from '../utils/formatters.js';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutGrid, end: true },
@@ -48,8 +49,9 @@ export function Layout() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sysHealth, setSysHealth] = useState(null);
-  const { connected, lastUpdated } = useRealtime();
+  const { connected, latestDataTimestamp } = useRealtime();
   const location = useLocation();
+  const freshness = getDataFreshness(latestDataTimestamp);
 
   useEffect(() => {
     let active = true;
@@ -251,11 +253,22 @@ export function Layout() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-4 text-xs">
-            <div className="hidden items-center gap-1.5 text-slate-500 sm:flex">
-              <span>Last sync</span>
-              <span className="font-mono-num font-medium text-slate-800">{formatTimeOnly(lastUpdated)}</span>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3 text-xs">
+            {/* Data freshness badge — kept strictly separate from WebSocket link status */}
+            <div
+              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium lg:inline-flex ${
+                freshness.tone === 'fresh'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : freshness.tone === 'aging'
+                  ? 'border-amber-200 bg-amber-50 text-amber-700'
+                  : 'border-slate-200 bg-slate-100 text-slate-600'
+              }`}
+              title={`Latest sensor reading: ${formatTimestamp(latestDataTimestamp)}`}
+            >
+              <span>Data: {freshness.shortLabel}</span>
             </div>
+
+            {/* Socket connection status */}
             <div
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
                 connected
@@ -264,6 +277,7 @@ export function Layout() {
               }`}
               role="status"
               aria-live="polite"
+              title="WebSocket connection status (independent from sensor data freshness)"
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
@@ -271,10 +285,33 @@ export function Layout() {
                 }`}
                 aria-hidden="true"
               />
-              <span>{connected ? 'Live' : 'Reconnecting'}</span>
+              <span>{connected ? 'Socket Connected' : 'Reconnecting'}</span>
             </div>
           </div>
         </header>
+
+        {/* Historical / stale telemetry notice banner */}
+        {latestDataTimestamp && freshness.isStale && (
+          <div className="border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-900 sm:px-6">
+            <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                <span>
+                  <strong className="font-semibold">
+                    {freshness.isHistorical ? 'Historical simulation dataset' : 'Stale sensor data'}
+                  </strong>
+                  {' · '}
+                  Latest sensor reading is from{' '}
+                  <span className="font-mono-num font-semibold">{formatTimestamp(latestDataTimestamp)}</span>
+                  {' '}({freshness.label}). WebSocket connection is independent of telemetry freshness.
+                </span>
+              </div>
+              <span className="rounded-full border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
+                {freshness.isHistorical ? 'Demo Data' : 'Stale'}
+              </span>
+            </div>
+          </div>
+        )}
 
         <main className="flex-1 px-4 py-5 sm:px-6 sm:py-6">
           <div className="mx-auto max-w-[1380px]">

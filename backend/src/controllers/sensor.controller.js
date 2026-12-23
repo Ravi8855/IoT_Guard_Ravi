@@ -8,6 +8,7 @@ import { enqueueBatchPrediction } from '../services/prediction.service.js';
 import { getSensorHistory, ingestSensorReadings } from '../services/sensor.service.js';
 import {
   emitDeviceStatus,
+  emitNewAlert,
   emitSensorUpdate,
   scheduleDashboardUpdate,
 } from '../sockets/realtime.js';
@@ -18,22 +19,14 @@ export async function ingestSensors(req, res, next) {
     const triggerPrediction = req.query.predict !== 'false';
 
     if (result.inserted > 0) {
-      // Invalidate affected caches only when new readings were persisted
       await Promise.all([
         invalidateDevicesCache(result.devices_affected),
         invalidateDashboardCache(),
       ]);
 
-      // Emit latest reading & status per affected device after successful DB commit
-      const latestByDevice = new Map();
-      for (const doc of req.normalizedReadings) {
-        const id = doc.metadata.device_id;
-        const prev = latestByDevice.get(id);
-        if (!prev || doc.timestamp > prev.timestamp) {
-          latestByDevice.set(id, doc);
-        }
-      }
-      for (const [deviceId, latest] of latestByDevice.entries()) {
+      // Emit only truly latest reading & status per device after DB commit
+      const latestMap = result.latest_by_device || new Map();
+      for (const [deviceId, latest] of latestMap.entries()) {
         emitSensorUpdate({
           device_id: deviceId,
           timestamp: latest.timestamp,
@@ -48,10 +41,13 @@ export async function ingestSensors(req, res, next) {
           last_seen: latest.timestamp,
         });
       }
+      for (const faultAlert of result.fault_alerts_created || []) {
+        emitNewAlert(faultAlert);
+      }
       scheduleDashboardUpdate(() => getDashboardStats({ bypassCache: true }));
     }
 
-    // Queue coalesced asynchronous batch prediction (avoids calling FastAPI per reading)
+    // Queue coalesced asynchronous batch prediction (skips devices already in FAULT inside service)
     if (triggerPrediction && result.devices_affected.length > 0 && result.inserted > 0) {
       enqueueBatchPrediction(result.devices_affected);
     }
@@ -62,6 +58,7 @@ export async function ingestSensors(req, res, next) {
       inserted: result.inserted,
       skipped_duplicates: result.skipped_duplicates,
       devices_updated: result.devices_affected.length,
+      fault_alerts_created: (result.fault_alerts_created || []).length,
       prediction_queued: triggerPrediction && result.inserted > 0,
     });
   } catch (err) {

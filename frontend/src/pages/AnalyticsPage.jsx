@@ -178,7 +178,7 @@ export function AnalyticsPage() {
           <section className="panel p-5">
             <h2 className="text-sm font-semibold text-slate-900">Mean sensor values by risk tier</h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Blue = Vibration (mm/s), Orange = Temperature (°C), Teal = Pressure (bar)
+              Blue = Vibration (mm/s), Orange = Temperature (°C), Teal = Pressure (PSI)
             </p>
             <div className="mt-4 h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
@@ -199,7 +199,7 @@ export function AnalyticsPage() {
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Bar dataKey="vibration" name="Vibration (mm/s)" fill={SENSOR_COLORS.vibration} radius={[4, 4, 0, 0]} />
                   <Bar dataKey="temperature" name="Temperature (°C)" fill={SENSOR_COLORS.temperature} radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="pressure" name="Pressure (bar)" fill={SENSOR_COLORS.pressure} radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="pressure" name="Pressure (PSI)" fill={SENSOR_COLORS.pressure} radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -225,7 +225,7 @@ export function AnalyticsPage() {
                     type="number"
                     dataKey="pressure"
                     name="Pressure"
-                    unit=" bar"
+                    unit=" PSI"
                     tick={{ fill: '#64748b', fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
                     axisLine={false}
                     tickLine={false}
@@ -242,7 +242,7 @@ export function AnalyticsPage() {
                           </div>
                           <div className="mt-1 space-y-0.5 font-mono-num text-[11px] text-slate-600">
                             <div style={{ color: SENSOR_COLORS.vibration }}>Vibration: {p.vibration} mm/s</div>
-                            <div style={{ color: SENSOR_COLORS.pressure }}>Pressure: {p.pressure} bar</div>
+                            <div style={{ color: SENSOR_COLORS.pressure }}>Pressure: {p.pressure} PSI</div>
                           </div>
                         </div>
                       );

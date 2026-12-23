@@ -1,3 +1,4 @@
+import { Alert } from '../models/Alert.js';
 import { Device } from '../models/Device.js';
 import { SensorReading } from '../models/SensorReading.js';
 
@@ -11,6 +12,8 @@ function floorToUtcHour(date) {
 
 /**
  * Bulk-insert sensor readings with duplicate filtering per device and upsert Device docs.
+ * Guards against out-of-order historical readings overwriting newer Device state.
+ * Also records deduplicated physical fault alerts separately from ML forecast alerts.
  */
 export async function ingestSensorReadings(normalizedDocs) {
   const byDevice = new Map();
@@ -20,9 +23,18 @@ export async function ingestSensorReadings(normalizedDocs) {
     byDevice.get(devId).push(doc);
   }
 
+  const deviceIds = Array.from(byDevice.keys());
+  const existingDevices = await Device.find(
+    { device_id: { $in: deviceIds } },
+    { device_id: 1, last_seen: 1, status: 1, _id: 0 }
+  ).lean();
+  const existingDeviceMap = new Map(existingDevices.map((d) => [d.device_id, d]));
+
   const docsToInsert = [];
   let skippedDuplicates = 0;
   const deviceBulkOps = [];
+  const latestByDevice = new Map();
+  const newlyFaultedDevices = [];
 
   for (const [deviceId, docs] of byDevice.entries()) {
     docs.sort((a, b) => a.timestamp - b.timestamp);
@@ -52,33 +64,64 @@ export async function ingestSensorReadings(normalizedDocs) {
     }
 
     const latest = docs[docs.length - 1];
-    deviceBulkOps.push({
-      updateOne: {
-        filter: { device_id: deviceId },
-        update: {
-          $setOnInsert: {
-            device_id: deviceId,
-            name: `Machine ${deviceId}`,
-          },
-          $set: {
-            status: latest.status,
-            last_seen: latest.timestamp,
-            latest_reading: {
-              timestamp: latest.timestamp,
-              vibration: latest.vibration,
-              temperature: latest.temperature,
-              pressure: latest.pressure,
+    const prevDev = existingDeviceMap.get(deviceId);
+    const prevSeenMs = prevDev?.last_seen ? new Date(prevDev.last_seen).getTime() : 0;
+    const isNewerOrEqual = latest.timestamp.getTime() >= prevSeenMs;
+
+    if (isNewerOrEqual) {
+      latestByDevice.set(deviceId, latest);
+      deviceBulkOps.push({
+        updateOne: {
+          filter: { device_id: deviceId },
+          update: {
+            $setOnInsert: {
+              device_id: deviceId,
+              name: `Machine ${deviceId}`,
+            },
+            $set: {
+              status: latest.status,
+              last_seen: latest.timestamp,
+              latest_reading: {
+                timestamp: latest.timestamp,
+                vibration: latest.vibration,
+                temperature: latest.temperature,
+                pressure: latest.pressure,
+              },
             },
           },
+          upsert: true,
         },
-        upsert: true,
-      },
-    });
+      });
+
+      if (latest.status === 'fail' && prevDev?.status !== 'fail') {
+        newlyFaultedDevices.push({ deviceId, reading: latest });
+      }
+    } else if (!prevDev) {
+      deviceBulkOps.push({
+        updateOne: {
+          filter: { device_id: deviceId },
+          update: {
+            $setOnInsert: {
+              device_id: deviceId,
+              name: `Machine ${deviceId}`,
+              status: latest.status,
+              last_seen: latest.timestamp,
+              latest_reading: {
+                timestamp: latest.timestamp,
+                vibration: latest.vibration,
+                temperature: latest.temperature,
+                pressure: latest.pressure,
+              },
+            },
+          },
+          upsert: true,
+        },
+      });
+    }
   }
 
   let insertedCount = 0;
   if (docsToInsert.length > 0) {
-    // Bulk insert in chunks to keep memory & wire sizes predictable
     const CHUNK = 5000;
     for (let i = 0; i < docsToInsert.length; i += CHUNK) {
       const chunk = docsToInsert.slice(i, i + CHUNK);
@@ -94,17 +137,40 @@ export async function ingestSensorReadings(normalizedDocs) {
     }
   }
 
+  // Record deduplicated physical fault alerts separately from ML forecast alerts
+  const faultAlertsCreated = [];
+  for (const { deviceId, reading } of newlyFaultedDevices) {
+    const bucketTs = floorToUtcHour(reading.timestamp);
+    try {
+      const doc = await Alert.create({
+        device_id: deviceId,
+        timestamp: bucketTs,
+        type: 'active_fault',
+        alert_category: 'physical_fault',
+        severity: 'high',
+        failure_probability: null,
+        threshold: null,
+        message: `Active physical fault reported by telemetry for ${deviceId} (vibration=${reading.vibration ?? 'N/A'} mm/s, temp=${reading.temperature ?? 'N/A'} °C, pressure=${reading.pressure ?? 'N/A'} PSI).`,
+        acknowledged: false,
+      });
+      faultAlertsCreated.push(doc.toObject());
+    } catch (err) {
+      if (err.code !== 11000) throw err;
+    }
+  }
+
   return {
     received: normalizedDocs.length,
     inserted: insertedCount,
     skipped_duplicates: skippedDuplicates,
-    devices_affected: Array.from(byDevice.keys()),
+    devices_affected: deviceIds,
+    latest_by_device: latestByDevice,
+    fault_alerts_created: faultAlertsCreated,
   };
 }
 
 /**
  * Aggregate raw sensor readings into 24 consecutive hourly averages matching ML preprocessing.
- * Returns null if fewer than 24 hours of history exist or too few hourly bins are populated.
  */
 export async function buildHourlyWindow24h(deviceId, anchorTime = null) {
   let endTime = anchorTime ? new Date(anchorTime) : null;

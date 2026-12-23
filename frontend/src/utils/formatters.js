@@ -1,6 +1,17 @@
 export function formatNumber(val, decimals = 2) {
-  if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+  if (val === null || val === undefined || val === '' || Number.isNaN(Number(val))) return '—';
   return Number(val).toFixed(decimals);
+}
+
+/**
+ * Cleanly display sensor readings, showing "Unavailable" when null/missing.
+ */
+export function formatSensorValue(val, unit = '', decimals = 2) {
+  if (val === null || val === undefined || val === '' || Number.isNaN(Number(val))) {
+    return 'Unavailable';
+  }
+  const formatted = Number(val).toFixed(decimals);
+  return unit ? `${formatted} ${unit}` : formatted;
 }
 
 export function formatPercent(prob, decimals = 1) {
@@ -42,6 +53,70 @@ export function formatTimeOnly(ts) {
   if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleTimeString('en-US', { hour12: false });
 }
+
+/**
+ * Evaluate telemetry freshness independently from WebSocket connection state.
+ */
+export function getDataFreshness(ts, staleThresholdHours = 24) {
+  if (!ts) {
+    return {
+      isStale: true,
+      isHistorical: true,
+      ageHours: null,
+      label: 'No telemetry',
+      shortLabel: 'No data',
+      tone: 'muted',
+    };
+  }
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) {
+    return {
+      isStale: true,
+      isHistorical: true,
+      ageHours: null,
+      label: 'Invalid timestamp',
+      shortLabel: 'Unknown',
+      tone: 'muted',
+    };
+  }
+  const ageHours = Math.max(0, (Date.now() - d.getTime()) / (3600 * 1000));
+  if (ageHours <= 1) {
+    return {
+      isStale: false,
+      isHistorical: false,
+      ageHours,
+      label: 'Fresh (<1h old)',
+      shortLabel: 'Fresh',
+      tone: 'fresh',
+    };
+  }
+  if (ageHours <= staleThresholdHours) {
+    return {
+      isStale: false,
+      isHistorical: false,
+      ageHours,
+      label: `Aging (${Math.round(ageHours)}h old)`,
+      shortLabel: `${Math.round(ageHours)}h old`,
+      tone: 'aging',
+    };
+  }
+  const days = Math.floor(ageHours / 24);
+  return {
+    isStale: true,
+    isHistorical: days >= 7,
+    ageHours,
+    label: days >= 1 ? `Stale (${days}d old)` : `Stale (${Math.round(ageHours)}h old)`,
+    shortLabel: days >= 1 ? `${days}d old` : `${Math.round(ageHours)}h old`,
+    tone: 'stale',
+  };
+}
+
+// Consistent units across entire IoTGuard pipeline (assignment requires PSI for pressure)
+export const SENSOR_UNITS = {
+  vibration: 'mm/s',
+  temperature: '°C',
+  pressure: 'PSI',
+};
 
 // Distinct, high-contrast sensor palette (used consistently across ALL charts & cards)
 export const SENSOR_COLORS = {
@@ -108,8 +183,8 @@ export const STATUS_STYLES = {
   fail: {
     text: 'text-rose-700',
     bg: 'bg-rose-50',
-    border: 'border-rose-200',
-    label: 'Fault',
+    border: 'border-rose-300',
+    label: 'Active Fault',
   },
 };
 
@@ -119,4 +194,11 @@ export function getRiskStyle(level) {
 
 export function getStatusStyle(status) {
   return STATUS_STYLES[status] || STATUS_STYLES.normal;
+}
+
+export function getAlertCategory(alert) {
+  if (alert?.alert_category === 'physical_fault' || alert?.type === 'active_fault') {
+    return 'physical_fault';
+  }
+  return 'forecast';
 }

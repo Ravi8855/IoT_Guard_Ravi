@@ -22,17 +22,25 @@ const alertSchema = new mongoose.Schema(
     },
     type: {
       type: String,
+      enum: ['failure_risk_24h', 'active_fault'],
       default: 'failure_risk_24h',
+      index: true,
+    },
+    alert_category: {
+      type: String,
+      enum: ['forecast', 'physical_fault'],
+      default: 'forecast',
+      index: true,
     },
     failure_probability: {
       type: Number,
-      required: true,
+      default: null,
       min: 0,
       max: 1,
     },
     threshold: {
       type: Number,
-      required: true,
+      default: null,
     },
     message: {
       type: String,

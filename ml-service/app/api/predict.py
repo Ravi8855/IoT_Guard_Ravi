@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import time
 
-from fastapi import APIRouter, HTTPException, status
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.core.config import FEATURE_NAMES, MAX_BATCH_SIZE, MC_DROPOUT_SAMPLES, NUM_FEATURES, SEQ_LEN
 from app.core.model_store import store
@@ -102,9 +104,16 @@ def predict_multiple(payload: BatchPredictRequest) -> BatchPredictResponse:
     response_model=ExplainResponse,
     summary="Predict failure risk and explain sensor contributions using SHAP",
 )
-def explain_single(payload: PredictRequest) -> ExplainResponse:
-    """Return prediction, MC Dropout uncertainty, and genuine SHAP GradientExplainer
-    attributions aggregated across the 24 hourly timesteps per sensor."""
+def explain_single(
+    payload: PredictRequest,
+    method: Literal["expected_ig", "gradient_explainer"] = Query(
+        default="expected_ig",
+        description="Attribution method: 'expected_ig' (deterministic midpoint Expected Integrated Gradients) or 'gradient_explainer' (genuine shap.GradientExplainer Monte Carlo sampling).",
+    ),
+) -> ExplainResponse:
+    """Return prediction, MC Dropout uncertainty, and feature attributions aggregated
+    across the 24 hourly timesteps per sensor using either ExpectedGradients-IG or
+    genuine SHAP GradientExplainer."""
     _ensure_ready()
     if store.shap_service is None:
         raise HTTPException(
@@ -124,8 +133,12 @@ def explain_single(payload: PredictRequest) -> ExplainResponse:
         )
         pred = responses[0]
 
-        shap_vals = store.shap_service.compute_shap_values(X_batch)
+        canon_method, explainer_label, n_steps_used = store.shap_service.get_method_label(method)
+        shap_vals = store.shap_service.compute_shap_values(X_batch, method=canon_method)
         contributions, main_sensor, hourly_shap = store.shap_service.aggregate_single(shap_vals[0])
+        reconstructed, residual = store.shap_service.audit_additivity(
+            pred.failure_probability, shap_vals[0]
+        )
         total_ms = (time.perf_counter() - t0) * 1000.0
 
         return ExplainResponse(
@@ -135,8 +148,12 @@ def explain_single(payload: PredictRequest) -> ExplainResponse:
             alert=pred.alert,
             threshold=pred.threshold,
             uncertainty=pred.uncertainty,
-            explainer=store.shap_service.explainer_name,
+            explainer=explainer_label,
+            explanation_method=canon_method,
             base_value=round(store.shap_service.base_value, 6),
+            reconstructed_probability=round(reconstructed, 6),
+            reconstruction_residual=round(residual, 6),
+            nsamples=n_steps_used,
             contributions=contributions,
             main_risk_increasing_sensor=main_sensor,
             hourly_shap=hourly_shap,

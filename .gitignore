@@ -9,14 +9,29 @@ venv/
 *.py[cod]
 *.pyo
 .pytest_cache/
+**/.pytest_cache/
 
-# Environment variables
+# Test & coverage outputs
+coverage/
+**/coverage/
+.coverage
+**/.coverage
+.coverage.*
+htmlcov/
+cypress/screenshots/
+cypress/videos/
+**/cypress/screenshots/
+**/cypress/videos/
+
+# Environment variables & secrets
 .env
 .env.local
 .env.*.local
 **/.env
 **/.env.local
 !**/.env.example
+*.pem
+*.key
 
 # Build outputs
 dist/
@@ -24,15 +39,17 @@ build/
 **/dist/
 **/build/
 
-# Logs
+# Logs & temporary files
 logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+*.tmp
+*.temp
 
-# ML artifacts & generated data (allow required deployment artifacts)
+# ML artifacts & generated data (preserve required deployment & report artifacts)
 *.h5
 *.keras
 *.pkl
