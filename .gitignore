@@ -55,6 +55,7 @@ pnpm-debug.log*
 *.pkl
 *.joblib
 !ml-service/models/lstm_model.keras
+!ml-service/models/lstm_model.h5
 !ml-service/models/scaler.pkl
 !ml-service/models/imputer.pkl
 !ml-service/models/threshold.json

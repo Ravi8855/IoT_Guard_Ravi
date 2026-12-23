@@ -211,6 +211,7 @@ Generated deterministically (`seed = 42`) by [`ml-service/scripts/generate_data.
 - **Status distribution:** `81.67%` normal, `9.20%` degraded, `9.13%` fail (target ~80/10/10)
 - **Physics-inspired degradation:** Gradual rising vibration (`~2.0 → 8.2 mm/s`) & temperature (`~65 → 101 °C`), falling pressure (`~100 → 69 PSI`), diurnal load cycles, transient spikes under stress, recovery periods, and **~4.98%** simulated missing readings.
 - **Note on baseline simulation:** An optional `--mode baseline` reproduces the simpler starter simulation into `data/raw/iot_sensors_baseline.csv`.
+- **Design rationale vs. starter snippet:** The assignment starter snippet generates independent random failure spikes with no temporal lead-up. The primary generator models realistic **gradual degradation + recovery** so the LSTM genuinely learns temporal precursors before failure. `device_id` uses zero-padded strings (`MCH_001`–`MCH_050`) consistently across ML, MongoDB, Express, and React for human-readable routing and sorting.
 
 ---
 
@@ -315,6 +316,14 @@ db.SensorReadings.getShardDistribution();
 ---
 
 ## Performance Benchmarks
+
+### Summary Benchmark Table
+
+| Horizon | MAE (prob) | RMSE (prob) | Latency (N=1) | Latency (N=50 batch) |
+| --- | ---: | ---: | ---: | ---: |
+| `24h` | `0.1846` | `0.2996` | **`7.99 ms`** (MC Dropout, 30 passes) | **`228.77 ms`** (4.58 ms/device) |
+
+> **Metric note:** The LSTM outputs a **binary 24-hour failure probability `[0, 1]`** trained with class weights (`{0: 0.6089, 1: 2.7957}`), not continuous sensor-value regression. Accordingly, probability MAE (`0.1846`) reflects class-weighted calibration rather than sensor-unit error. Ranking and classification performance on the untouched test set are **ROC-AUC `0.9462`**, **PR-AUC `0.8589`**, **Accuracy `92.42%`**, and **Precision `87.32%`** at the validation-tuned threshold `0.78`. Both `ml-service/models/lstm_model.h5` and `ml-service/models/lstm_model.keras` are committed in this repository.
 
 ### Vectorized MC Dropout (30 stochastic passes, CPU)
 
